@@ -1,0 +1,65 @@
+body {
+  margin: 0;
+  background: #fff;
+}
+
+#app {
+  font-family: Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color: #2c3e50;
+  text-align: center;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+.header {
+  text-align: center;
+  margin: 100px auto 60px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.toolbar .group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.folder-path {
+  margin: 20px auto;
+  min-height: 16px;
+}
+
+.file-cell {
+  padding: 4px 0 !important;
+}
+
+.name-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lang-switch {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 120px;
+}
+
+.unsupported {
+  margin-bottom: 16px;
+  text-align: left;
+}
+
+.el-upload__tip {
+  text-align: left;
+}
