@@ -1,4 +1,5 @@
-import { PixlToolsClient, DevMockClient, validateRemotePath, getBaseName, getParentPath, sortEntries, utf8Length, MAX_FILE_NAME_BYTES, NUS_SERVICE } from './client.js';
+import { PixlToolsClient, DevMockClient, validateRemotePath, getBaseName, getParentPath, sortEntries, utf8Length, MAX_FILE_NAME_BYTES, NUS_SERVICE, MAX_META_NOTES_BYTES, META_FLAG_HIDE } from './client.js';
+import { detectSkylander, refineSkylanderOnline, skylanderImage, skylanderGradient, formatSkylanderId } from './skylanders.js';
 
 // === Constants ===
 
@@ -248,6 +249,15 @@ const el = {
   inputError: document.getElementById("inputError"),
   inputHelper: document.getElementById("inputHelper"),
   btnInputOk: document.getElementById("btnInputOk"),
+
+  metaModal: document.getElementById("metaModal"),
+  metaTarget: document.getElementById("metaTarget"),
+  metaNotesField: document.getElementById("metaNotesField"),
+  metaNotesCounter: document.getElementById("metaNotesCounter"),
+  metaError: document.getElementById("metaError"),
+  metaHideField: document.getElementById("metaHideField"),
+  metaTagInfo: document.getElementById("metaTagInfo"),
+  btnMetaSave: document.getElementById("btnMetaSave"),
 
   uploadWarnModal: document.getElementById("uploadWarnModal"),
   uploadWarnMsg: document.getElementById("uploadWarnMsg"),
@@ -1009,7 +1019,7 @@ document.addEventListener("keydown", e => {
 });
 
 // Close modals on backdrop click (DFU excluded — handled separately, blocked during transfer)
-for (const modal of [el.confirmModal, el.inputModal, el.sanitizeModalNone, el.uploadWarnModal]) {
+for (const modal of [el.confirmModal, el.inputModal, el.metaModal, el.sanitizeModalNone, el.uploadWarnModal]) {
   modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(modal); });
 }
 el.dfuModal.addEventListener("click", (e) => {
@@ -1256,6 +1266,49 @@ function applyNfcTagDisplay(entry, head, tail) {
   });
 }
 
+// Skylanders (MIFARE Classic dumps, e.g. chameleon/slots) — resolved offline
+// from the bundled figure list, no network lookup needed.
+function applySkylanderDisplay(entry, sky, refined = false) {
+  // Not (fully) in the bundled list — try the online list, then re-render.
+  if (!refined && (!sky.known || sky.variantUnknown)) {
+    refineSkylanderOnline(sky).then(better => {
+      if (better !== sky && state.drawerEntry === entry) applySkylanderDisplay(entry, better, true);
+    });
+  }
+  const rows = [];
+  rows.push(nfcDetailRow("Character", sky.name));
+  rows.push(nfcDetailRow("Series", "Skylanders"));
+  if (sky.game) rows.push(nfcDetailRow("Game", sky.online ? sky.game : `Skylanders: ${sky.game}`));
+  const typeParts = [sky.type, sky.element && sky.element !== "Other" ? sky.element : ""].filter(Boolean);
+  if (typeParts.length) rows.push(nfcDetailRow("Type", typeParts.join(" · ")));
+  if (sky.variantUnknown) rows.push(nfcDetailRow("Variant", "Unknown variant (base figure shown)"));
+  if (!sky.fullDump) rows.push(nfcDetailRow("Note", "Dump shorter than 1 KB"));
+  rows.push(nfcDetailRow("Figure ID", formatSkylanderId(sky.id, sky.variant), { mono: true }));
+  rows.push(nfcDetailRow("UID", sky.uid, { mono: true }));
+  el.panelNfcTagContent.innerHTML = rows.join("");
+  wireNfcTagCopyButtons();
+
+  if (!sky.known) return;
+  el.detailsHeroImgArea.innerHTML = `<span class="ms details-hero-file-icon">toys</span>`;
+  const heroInfo = {
+    name: sky.name,
+    tagSeries: "Skylanders",
+    gameSeries: sky.game ? (sky.online ? sky.game : `Skylanders: ${sky.game}`) : "",
+    gradient: skylanderGradient(sky.element),
+  };
+  _applyNfcHero(entry, heroInfo);
+
+  // Optional local picture (tools/skylanders-images) — shown once it's known to load.
+  skylanderImage(sky).then(url => {
+    if (!url || state.drawerEntry !== entry) return;
+    const probe = new Image();
+    probe.onload = () => {
+      if (state.drawerEntry === entry) _applyNfcHero(entry, { ...heroInfo, image: url });
+    };
+    probe.src = encodeURI(url);
+  });
+}
+
 function _gradientTextColor(gradientCss) {
   // Try hex color first
   const hexMatch = gradientCss.match(/#([0-9a-f]{6})/i);
@@ -1278,7 +1331,7 @@ function _gradientTextColor(gradientCss) {
 
 function _applyNfcHero(entry, info, head, tail) {
   if (!info) return;
-  const grad = nfcSeriesGradient(info.gameSeries || info.tagSeries);
+  const grad = info.gradient || nfcSeriesGradient(info.gameSeries || info.tagSeries);
   const textColor = _gradientTextColor(grad);
 
   // Image
@@ -1364,18 +1417,33 @@ function renderFileTable() {
       ? `<span class="cell-name-icon folder"><span class="ms-sm">folder</span></span>`
       : `<span class="cell-name-icon file"><span class="ms-sm">insert_drive_file</span></span>`;
     const warnIcon = nameWarn ? `<span class="ms-sm warn-icon cell-warn-icon" title="Name is ${utf8Length(entry.name)} bytes (max ${MAX_FILE_NAME_BYTES}). Rename to avoid issues.">warning</span>` : "";
+    const notes = entry.meta?.notes || "";
+    const isHidden = ((entry.meta?.flags || 0) & META_FLAG_HIDE) !== 0;
+    const hiddenIcon = isHidden ? `<span class="ms-sm cell-name-hidden" title="Hidden on device">visibility_off</span>` : "";
+    const textHtml =
+      `<span class="cell-name-text">` +
+      `<span class="cell-name-label">${escapeHtml(entry.name)}</span>` +
+      (notes ? `<span class="cell-name-notes" title="${escapeHtml(notes)}">${escapeHtml(notes)}</span>` : "") +
+      `</span>`;
     const nameCell = isDir
-      ? `<td class="cell-name folder"><span class="cell-name-inner">${iconHtml}${escapeHtml(entry.name)}${warnIcon}</span></td>`
-      : `<td class="cell-name"><span class="cell-name-inner">${iconHtml}${escapeHtml(entry.name)}${warnIcon}</span></td>`;
+      ? `<td class="cell-name folder"><span class="cell-name-inner">${iconHtml}${textHtml}${hiddenIcon}${warnIcon}</span></td>`
+      : `<td class="cell-name"><span class="cell-name-inner">${iconHtml}${textHtml}${hiddenIcon}${warnIcon}</span></td>`;
 
     const classes = [isPanelActive ? "panel-active" : "", isSelected ? "selected" : "", nameWarn ? "row-warn" : ""].filter(Boolean).join(" ");
     rows.push(
       `<tr data-name="${escapeHtml(entry.name)}"${classes ? ` class="${classes}"` : ''}>` +
       `<td class="cell-check"><input type="checkbox"${isSelected ? " checked" : ""}></td>` +
       nameCell +
+      `<td class="cell-meta" title="Edit meta data"><span class="cell-meta-inner">` +
+        (notes
+          ? `<span class="cell-meta-notes" title="${escapeHtml(notes)}">${escapeHtml(notes)}</span>`
+          : `<span class="cell-meta-notes cell-meta-empty">—</span>`) +
+        (isHidden ? `<span class="cell-meta-chip"><span class="ms-sm">visibility_off</span>Hidden</span>` : "") +
+      `</span></td>` +
       `<td class="cell-size">${size}</td>` +
       `<td class="cell-actions">` +
       (!isDir ? `<button class="btn-icon ghost" data-action="download" title="Download"><span class="ms-sm">download</span></button>` : "") +
+      `<button class="btn-icon ghost" data-action="meta" title="Meta data"><span class="ms-sm">edit_note</span></button>` +
       `<button class="btn-icon ghost" data-action="rename" title="Rename"><span class="ms-sm">edit</span></button>` +
       `<button class="btn-icon ghost" data-action="delete" title="Delete"><span class="ms-sm">delete</span></button>` +
       `</td>` +
@@ -1470,6 +1538,8 @@ el.fileTableBody.addEventListener("click", async (e) => {
   if (actionBtn) {
     if (actionBtn.dataset.action === "rename") {
       openRenameModal(entry.name);
+    } else if (actionBtn.dataset.action === "meta") {
+      openMetaModal(entry.name);
     } else if (actionBtn.dataset.action === "delete") {
       state.selectedNames.clear();
       state.selectedNames.add(entry.name);
@@ -1490,6 +1560,12 @@ el.fileTableBody.addEventListener("click", async (e) => {
         triggerDownload(res.data, entry.name);
       }).catch(err => log(`Download failed: ${err.message}`));
     }
+    return;
+  }
+
+  // Meta data column click — edit meta directly
+  if (e.target.closest(".cell-meta")) {
+    openMetaModal(entry.name);
     return;
   }
 
@@ -1702,9 +1778,13 @@ function populateFileDetails(entry) {
   el.detailsHeroBand.style.background = "";
   el.detailsHeroBand.innerHTML = "";
 
-  // NFC tag section — only for .bin files
-  el.panelFileLabel.textContent = entry.name.toLowerCase().endsWith(".bin") ? "NFC Tag" : "Details";
-  const isBin = entry.type === "FILE" && entry.name.toLowerCase().endsWith(".bin");
+  // NFC tag section — for .bin / MIFARE dump files and anything in a chameleon folder
+  const lowerName = entry.name.toLowerCase();
+  const isBin = entry.type === "FILE" && (
+    /\.(bin|mfd|dump)$/.test(lowerName) ||
+    fullPath.toLowerCase().includes("/chameleon")
+  );
+  el.panelFileLabel.textContent = isBin ? "NFC Tag" : "Details";
   el.panelNfcTag.hidden = !isBin;
   if (!isBin) {
     el.panelNfcTagContent.innerHTML = "";
@@ -1718,7 +1798,10 @@ function populateFileDetails(entry) {
       const filePath = joinChildPath(state.currentPath, entry.name);
       state.client.readFileData(filePath).then(res => {
         if (state.drawerEntry !== entry) return;
-        if (res.ok && res.data.length >= 92) {
+        const sky = res.ok ? detectSkylander(res.data) : null;
+        if (sky) {
+          applySkylanderDisplay(entry, sky);
+        } else if (res.ok && res.data.length >= 92) {
           const dv = new DataView(res.data.buffer, res.data.byteOffset);
           const head = dv.getUint32(84, false);
           const tail = dv.getUint32(88, false);
@@ -1864,6 +1947,99 @@ async function openRenameModal(name) {
     await browseFolder(state.currentPath);
   }
 }
+
+// === Meta data modal ===
+
+let _metaEntry = null;
+let _metaSaving = false;
+
+function updateMetaCounter() {
+  const bytes = utf8Length(el.metaNotesField.value);
+  const over = bytes > MAX_META_NOTES_BYTES;
+  el.metaNotesCounter.textContent = `${bytes} / ${MAX_META_NOTES_BYTES} bytes`;
+  el.metaNotesCounter.style.color = over ? "var(--destructive)" : "";
+  return !over;
+}
+
+function openMetaModal(name) {
+  if (!state.client) return;
+  const entry = state.entries.find(e => e.name === name);
+  if (!entry) return;
+  _metaEntry = entry;
+  const meta = entry.meta || {};
+  el.metaTarget.textContent = joinChildPath(state.currentPath, entry.name);
+  el.metaNotesField.value = meta.notes || "";
+  el.metaHideField.checked = ((meta.flags || 0) & META_FLAG_HIDE) !== 0;
+  if (meta.nfcTagHead != null && meta.nfcTagTail != null) {
+    const hex = v => (v >>> 0).toString(16).padStart(8, "0").toUpperCase();
+    el.metaTagInfo.textContent = `Amiibo ID: ${hex(meta.nfcTagHead)}${hex(meta.nfcTagTail)} (kept unchanged)`;
+    el.metaTagInfo.hidden = false;
+  } else {
+    el.metaTagInfo.hidden = true;
+  }
+  clearInputError(el.metaNotesField, el.metaError);
+  updateMetaCounter();
+  el.btnMetaSave.disabled = false;
+  openModal(el.metaModal);
+  requestAnimationFrame(() => el.metaNotesField.focus());
+}
+
+el.metaNotesField.addEventListener("input", () => {
+  clearInputError(el.metaNotesField, el.metaError);
+  updateMetaCounter();
+});
+
+el.metaNotesField.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); el.btnMetaSave.click(); }
+});
+
+el.metaModal.addEventListener("modal:close", () => {
+  clearInputError(el.metaNotesField, el.metaError);
+  _metaEntry = null;
+});
+
+el.btnMetaSave.addEventListener("click", async () => {
+  const entry = _metaEntry;
+  if (!entry || !state.client || _metaSaving) return;
+  if (!updateMetaCounter()) {
+    showInputError(el.metaNotesField, el.metaError, `Notes may be at most ${MAX_META_NOTES_BYTES} bytes.`);
+    el.metaNotesField.focus();
+    return;
+  }
+
+  const old = entry.meta || { notes: "", flags: 0, nfcTagHead: null, nfcTagTail: null };
+  const flags = el.metaHideField.checked
+    ? (old.flags || 0) | META_FLAG_HIDE
+    : (old.flags || 0) & ~META_FLAG_HIDE;
+  const meta = { ...old, notes: el.metaNotesField.value.trim(), flags };
+  const path = joinChildPath(state.currentPath, entry.name);
+
+  _metaSaving = true;
+  el.btnMetaSave.disabled = true;
+  try {
+    const res = await state.client.updateMeta(path, meta);
+    if (res.ok) {
+      entry.meta = meta;
+      // Keep the cached listing in sync so we don't need a full reload.
+      const cached = state.client.folderCache.get(state.currentPath);
+      const cachedEntry = cached?.entries.find(e => e.name === entry.name);
+      if (cachedEntry) cachedEntry.meta = meta;
+      log(`Meta updated: ${path}`);
+      showSuccessToast("Meta data saved");
+      closeModal(el.metaModal);
+      renderFileTable();
+    } else {
+      log(`Meta update failed: ${res.error}`, "err");
+      showInputError(el.metaNotesField, el.metaError, res.error);
+    }
+  } catch (err) {
+    log(`Meta update failed: ${err.message}`, "err");
+    showInputError(el.metaNotesField, el.metaError, err.message);
+  } finally {
+    _metaSaving = false;
+    el.btnMetaSave.disabled = false;
+  }
+});
 
 // === Log side sheet ===
 

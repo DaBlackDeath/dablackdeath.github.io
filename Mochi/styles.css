@@ -1261,6 +1261,9 @@ button.ghost:hover:not(:disabled):not([aria-disabled="true"]) {
 .col-size {
     width: 72px;
 }
+.col-meta {
+    width: 38%;
+}
 .col-actions {
     width: 108px;
 }
@@ -1431,6 +1434,87 @@ tbody tr[data-name] {
     min-width: 0;
 }
 
+.cell-name-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.cell-name-label,
+.cell-name-notes {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cell-name-notes {
+    font-size: var(--fs-s);
+    color: var(--muted-foreground);
+}
+
+.cell-name-hidden {
+    font-size: 16px;
+    color: var(--muted-foreground);
+    flex-shrink: 0;
+}
+
+/* Meta data column */
+.cell-meta {
+    overflow: hidden;
+    max-width: 0; /* honour <col> width */
+    cursor: pointer;
+    font-size: var(--fs-s);
+    color: var(--foreground);
+}
+
+.cell-meta-inner {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.cell-meta-notes {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.cell-meta-empty {
+    color: #d1d5db;
+}
+
+.cell-meta-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-size: var(--fs-xs);
+}
+
+.cell-meta-chip .ms-sm {
+    font-size: 13px;
+}
+
+/* Desktop: meta lives in its own column, so hide the inline copies under the name */
+@media (min-width: 768px) {
+    .cell-name-notes,
+    .cell-name-hidden {
+        display: none;
+    }
+}
+
+.meta-target {
+    font-family: "IBM Plex Mono", monospace;
+    word-break: break-all;
+}
+
 .cell-name-icon {
     width: 32px;
     height: 32px;
@@ -1518,6 +1602,7 @@ tr:focus-within .cell-actions button {
     border-color: var(--border) !important;
 }
 
+.cell-actions button[data-action="meta"]:hover:not(:disabled),
 .cell-actions button[data-action="rename"]:hover:not(:disabled) {
     background: #f9fafb !important;
     color: var(--foreground) !important;
@@ -2259,12 +2344,13 @@ tr:focus-within .cell-actions button {
         height: 44px;
     }
 
-    /* Hide size column */
+    /* Hide meta + size columns (notes are shown under the name instead) */
     .cell-size,
-    .file-table-head th:nth-child(3) {
+    .cell-meta {
         display: none;
     }
-    .col-size {
+    .col-size,
+    .col-meta {
         display: none;
     }
 

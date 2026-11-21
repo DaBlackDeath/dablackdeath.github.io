@@ -47,7 +47,36 @@ const CMD_NAMES = {
   0x17: "DIR_CREATE",
   0x18: "REMOVE",
   0x19: "RENAME",
+  0x1a: "UPDATE_META",
 };
+
+// === Meta (firmware vfs_meta.c TLV) ===
+// 1 = NOTES  [len u8][utf8...]
+// 2 = FLAGS  [u8]            bit0 = hidden
+// 3 = NFC_TAG_ID [head u32 LE][tail u32 LE]
+
+export const MAX_META_NOTES_BYTES = 90;
+export const META_FLAG_HIDE = 0x01;
+
+export function encodeMeta(meta) {
+  const parts = [];
+  const notes = encoder.encode(meta.notes || "");
+  if (notes.length > MAX_META_NOTES_BYTES) {
+    throw new Error(`Notes are ${notes.length} bytes (max ${MAX_META_NOTES_BYTES})`);
+  }
+  if (notes.length > 0) parts.push(Uint8Array.of(1, notes.length), notes);
+  parts.push(Uint8Array.of(2, (meta.flags || 0) & 0xff));
+  if (meta.nfcTagHead != null && meta.nfcTagTail != null) {
+    const tag = new Uint8Array(9);
+    tag[0] = 3;
+    const dv = new DataView(tag.buffer);
+    dv.setUint32(1, meta.nfcTagHead >>> 0, true);
+    dv.setUint32(5, meta.nfcTagTail >>> 0, true);
+    parts.push(tag);
+  }
+  const body = concatBytes(...parts);
+  return concatBytes(Uint8Array.of(body.length), body);
+}
 
 // === Wire encoding ===
 
@@ -300,19 +329,21 @@ export class PixlToolsClient {
       const type = c.u8() === 1 ? "DIR" : "FILE";
       const metaSize = c.u8();
       if (c.remaining() < metaSize) { truncated = true; break; }
-      const meta = { flags: 0, nfcTagHead: null, nfcTagTail: null };
+      const meta = { notes: "", flags: 0, nfcTagHead: null, nfcTagTail: null };
       if (metaSize > 0) {
         const metaStart = c.offset;
         const metaEnd = metaStart + metaSize;
         let pos = metaStart;
-        // Firmware TLV format (vfs_meta.c): type 1 (NOTES) skipped, types 2 (FLAGS) and 3 (NFC_TAG_ID) have no length prefix.
+        // Firmware TLV format (vfs_meta.c): type 1 (NOTES) has a length prefix, types 2 (FLAGS) and 3 (NFC_TAG_ID) don't.
         while (pos < metaEnd) {
           const tlvType = c.bytes[pos];
           pos += 1;
           if (tlvType === 1) {
-            // Notes: [len][...utf8...] — skip
+            // Notes: [len][...utf8...]
             if (pos >= metaEnd || pos >= c.bytes.length) break;
             const len = c.bytes[pos]; pos += 1;
+            if (pos + len > metaEnd) break;
+            meta.notes = decoder.decode(c.bytes.subarray(pos, pos + len));
             pos += len;
           } else if (tlvType === 2) {
             // Flags: [flags_byte] — no length prefix
@@ -351,6 +382,12 @@ export class PixlToolsClient {
 
   async renamePath(oldPath, newPath) {
     const r = await this._sendCommand(0x19, concatBytes(encodeString(oldPath), encodeString(newPath)));
+    if (r.status !== 0) return { ok: false, error: this._vfsError(r.status), data: null };
+    return { ok: true, error: null, data: null };
+  }
+
+  async updateMeta(path, meta) {
+    const r = await this._sendCommand(0x1a, concatBytes(encodeString(path), encodeMeta(meta)));
     if (r.status !== 0) return { ok: false, error: this._vfsError(r.status), data: null };
     return { ok: true, error: null, data: null };
   }
@@ -560,6 +597,7 @@ export class DevMockClient {
     this.createdFolders = new Set();
     this.folderCache = new Map();
     this.isDriveFormatted = false;
+    this.metaOverrides = new Map(); // full path -> { notes, flags }
   }
 
   async connect() {}
@@ -592,6 +630,7 @@ export class DevMockClient {
     const fs = {
       "E:/": [
         { name: "amiibo",     type: "DIR" },
+        { name: "chameleon",  type: "DIR" },
         { name: "save",       type: "DIR" },
         { name: "README.txt", type: "FILE", size: 312, meta: { nfcTagHead: null, nfcTagTail: null } },
       ],
@@ -626,11 +665,34 @@ export class DevMockClient {
           meta: { nfcTagHead: 0x01000000 + i, nfcTagTail: 0x03530902 },
         })),
       ],
+      "E:/chameleon": [
+        { name: "slots", type: "DIR" },
+      ],
+      // Skylanders MIFARE Classic 1K dumps
+      "E:/chameleon/slots": [
+        { name: "00.bin", type: "FILE", size: 1024 }, // Spyro
+        { name: "01.bin", type: "FILE", size: 1024 }, // Eruptor
+        { name: "02.bin", type: "FILE", size: 1024 }, // Stealth Elf
+        { name: "03.bin", type: "FILE", size: 1024 }, // unknown ID
+      ],
       "E:/save": [
         { name: "backup.bin", type: "FILE", size: 1229, meta: { nfcTagHead: null, nfcTagTail: null } },
       ],
     };
-    return { ok: true, data: sortEntries(fs[path] ?? []) };
+    const prefix = path.endsWith("/") ? path : `${path}/`;
+    const entries = (fs[path] ?? []).map(e => {
+      const meta = { notes: "", flags: 0, nfcTagHead: null, nfcTagTail: null, ...(e.meta || {}) };
+      const o = this.metaOverrides.get(prefix + e.name);
+      if (o) { meta.notes = o.notes; meta.flags = o.flags; }
+      return { ...e, meta };
+    });
+    return { ok: true, data: sortEntries(entries) };
+  }
+
+  async updateMeta(path, meta) {
+    encodeMeta(meta); // same validation as the real client
+    this.metaOverrides.set(path, { notes: meta.notes || "", flags: meta.flags || 0 });
+    return { ok: true, error: null, data: null };
   }
 
   async enterDfu() { return { ok: true, error: null }; }
@@ -670,6 +732,19 @@ export class DevMockClient {
       "E:/amiibo/fav/tag_003.bin":    { size: 540,  nfcTagHead: 0x08070000, nfcTagTail: 0x04330402 }, // Shiver (Splatoon)
       "E:/save/backup.bin":           { size: 1229, nfcTagHead: null,       nfcTagTail: null       },
     };
+    // Skylanders dumps: block 0 signature + figure/variant IDs in block 1
+    const skyMatch = path.match(/^E:\/chameleon\/slots\/(\d+)\.bin$/);
+    if (skyMatch) {
+      const ids = [16, 9, 26, 999];
+      const slot = parseInt(skyMatch[1], 10);
+      const data = new Uint8Array(1024);
+      data.set([0x12, 0x34, 0x56, 0x70 + slot]);
+      data[4] = data[0] ^ data[1] ^ data[2] ^ data[3];
+      data.set([0x81, 0x01, 0x0f], 5);
+      const id = ids[slot] ?? 0;
+      data[0x10] = id & 0xff; data[0x11] = id >> 8;
+      return { ok: true, data };
+    }
     // Generate mock entries for large-set files
     const largeMatch = path.match(/^E:\/amiibo\/large-set\/tag_(\d+)\.bin$/);
     if (largeMatch) {

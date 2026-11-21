@@ -503,6 +503,7 @@
                             <colgroup>
                                 <col class="col-check" />
                                 <col class="col-name" />
+                                <col class="col-meta" />
                                 <col class="col-size" />
                                 <col class="col-actions" />
                             </colgroup>
@@ -517,6 +518,7 @@
                                         />
                                     </th>
                                     <th>Name</th>
+                                    <th class="cell-meta">Meta data</th>
                                     <th class="cell-size">Size</th>
                                     <th class="cell-actions"></th>
                                 </tr>
@@ -574,6 +576,7 @@
                             <colgroup>
                                 <col class="col-check" />
                                 <col class="col-name" />
+                                <col class="col-meta" />
                                 <col class="col-size" />
                                 <col class="col-actions" />
                             </colgroup>
@@ -814,6 +817,60 @@
                             class="btn-labeled primary"
                             id="btnInputOk"
                         ></button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Meta data modal (notes + hidden flag) -->
+        <div id="metaModal" class="modal-overlay">
+            <div class="modal-box">
+                <div class="modal-header">
+                    <span class="modal-header-title">Meta data</span>
+                    <button
+                        class="modal-close"
+                        data-modal-close
+                        aria-label="Close"
+                    >
+                        <span class="ms">close</span>
+                    </button>
+                </div>
+                <div class="modal-body">
+                    <div class="modal-body-title meta-target" id="metaTarget"></div>
+                    <label class="modal-field-label" for="metaNotesField">
+                        Notes
+                    </label>
+                    <input
+                        type="text"
+                        class="path-input modal-input"
+                        id="metaNotesField"
+                        spellcheck="false"
+                        autocomplete="off"
+                        placeholder="e.g. Level 50, all abilities"
+                    />
+                    <div
+                        class="field-error"
+                        id="metaError"
+                        hidden
+                        aria-live="polite"
+                    ></div>
+                    <div class="modal-helper-text" id="metaNotesCounter">
+                        0 / 90 bytes
+                    </div>
+                    <div class="modal-choice-list">
+                        <label class="modal-choice-option">
+                            <input type="checkbox" id="metaHideField" />
+                            Hidden on device
+                        </label>
+                    </div>
+                    <div class="modal-helper-text" id="metaTagInfo" hidden></div>
+                    <div class="modal-actions">
+                        <button class="btn-labeled ghost" data-modal-close>
+                            Cancel
+                        </button>
+                        <button class="btn-labeled primary" id="btnMetaSave">
+                            Save
+                        </button>
                     </div>
                 </div>
             </div>
