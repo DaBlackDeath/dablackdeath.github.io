@@ -57,6 +57,7 @@ export function detectSkylander(bytes) {
     id,
     variant,
     uid,
+    offset: off,
     fullDump: bytes.length - off >= MIFARE_1K_SIZE,
     known: !!hit,
     name: hit ? hit.name : `Unknown Skylander (${id})`,

@@ -1,5 +1,6 @@
 import { PixlToolsClient, DevMockClient, validateRemotePath, getBaseName, getParentPath, sortEntries, utf8Length, MAX_FILE_NAME_BYTES, NUS_SERVICE, MAX_META_NOTES_BYTES, META_FLAG_HIDE } from './client.js';
 import { detectSkylander, refineSkylanderOnline, skylanderImage, skylanderGradient, formatSkylanderId } from './skylanders.js';
+import { decodeSkylanderData, decodeAmiiboData, amiiboPlainInfo, validateAmiiboKey, loadStoredAmiiboKey, storeAmiiboKey } from './tagdata.js';
 
 // === Constants ===
 
@@ -172,6 +173,9 @@ const el = {
   panelFileSize: document.getElementById("panelFileSize"),
   panelNfcTag: document.getElementById("panelNfcTag"),
   panelNfcTagContent: document.getElementById("panelNfcTagContent"),
+  panelTagData: document.getElementById("panelTagData"),
+  panelTagDataContent: document.getElementById("panelTagDataContent"),
+  amiiboKeyInput: document.getElementById("amiiboKeyInput"),
 
   // Context panel — upload state
   panelUpload: document.getElementById("panelUpload"),
@@ -1155,11 +1159,36 @@ async function browseFolder(path) {
 // NFC tag API lookup — session cache to avoid re-fetching the same ID
 const _nfcTagCache = new Map();
 
+// Optional offline copy built by tools/amiibo_images.py (figure data + images).
+const AMIIBO_LOCAL_BASE = "amiibo-images/";
+let _amiiboLocalMapPromise = null;
+
+function loadLocalAmiiboMap() {
+  if (!_amiiboLocalMapPromise) {
+    _amiiboLocalMapPromise = fetch(`${AMIIBO_LOCAL_BASE}map.json`, { cache: "no-cache" })
+      .then(r => (r.ok ? r.json() : null))
+      .catch(() => null);
+  }
+  return _amiiboLocalMapPromise;
+}
+
 async function lookupNfcTag(head, tail) {
   const key = `${head >>> 0}:${tail >>> 0}`;
   if (_nfcTagCache.has(key)) return _nfcTagCache.get(key);
   const headHex = (head >>> 0).toString(16).toUpperCase().padStart(8, "0");
   const tailHex = (tail >>> 0).toString(16).toUpperCase().padStart(8, "0");
+  const local = (await loadLocalAmiiboMap())?.[headHex + tailHex];
+  if (local) {
+    const info = {
+      ...local,
+      head: headHex,
+      tail: tailHex,
+      tagSeries: local.amiiboSeries,
+      image: local.file ? AMIIBO_LOCAL_BASE + local.file : null,
+    };
+    _nfcTagCache.set(key, info);
+    return info;
+  }
   let info = null;
   try {
     const _ep = "https://am\u0069iboapi.org/api/am\u0069ibo/";
@@ -1308,6 +1337,152 @@ function applySkylanderDisplay(entry, sky, refined = false) {
     probe.src = encodeURI(url);
   });
 }
+
+// === Game data (decrypted save data of Skylanders / amiibo dumps) ===
+
+const AMIIBO_DEVICE_KEY_PATHS = ["E:/key_retail.bin"]; // Pixl.js keeps the key in the drive root
+const tagData = {
+  key: loadStoredAmiiboKey(),   // key_retail.bin bytes (browser-local only)
+  deviceKeyTried: false,
+  last: null,                   // { entry, bytes, sky } for re-render after a key is loaded
+};
+
+function tagNoteRow(label, text, { button = "" } = {}) {
+  const btn = button
+    ? `<button class="btn-labeled ghost tagdata-key-btn js-load-key">${escapeHtml(button)}</button>`
+    : "";
+  return `<div class="details-nfc-row"><span class="details-nfc-label">${escapeHtml(label)}</span><span class="details-nfc-value is-muted">${escapeHtml(text)}</span>${btn}</div>`;
+}
+
+function formatTagDate(d, withTime = false) {
+  if (!d) return "";
+  return withTime
+    ? d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+    : d.toLocaleDateString(undefined, { dateStyle: "medium" });
+}
+
+function formatPlaytime(sec) {
+  if (!sec) return "0 min";
+  const h = Math.floor(sec / 3600);
+  const m = Math.round((sec % 3600) / 60);
+  return h ? `${h} h ${m} min` : `${Math.max(1, m)} min`;
+}
+
+function renderSkylanderGameData(d) {
+  if (d.status === "unsupported") return tagNoteRow("Save data", "Not shown for this figure type");
+  if (d.status === "blank") return tagNoteRow("Save data", "Not used in a game yet");
+  if (d.status === "unavailable") return tagNoteRow("Save data", "Needs a secure (https) connection");
+  if (d.status !== "ok") return tagNoteRow("Save data", "No valid save data (checksum mismatch)");
+  const rows = [];
+  if (d.nickname) rows.push(nfcDetailRow("Nickname", d.nickname));
+  rows.push(nfcDetailRow("Gold", d.gold.toLocaleString()));
+  rows.push(nfcDetailRow("XP", d.xp.toLocaleString()));
+  if (d.heroLevel) rows.push(nfcDetailRow("Hero level", String(d.heroLevel)));
+  rows.push(nfcDetailRow("Play time", formatPlaytime(d.playtimeSec)));
+  if (d.lastPlaced) rows.push(nfcDetailRow("Last used", formatTagDate(d.lastPlaced, true)));
+  if (d.firstSetup) rows.push(nfcDetailRow("Set up", formatTagDate(d.firstSetup, true)));
+  return rows.join("");
+}
+
+async function tryLoadAmiiboKeyFromDevice() {
+  if (tagData.key || tagData.deviceKeyTried || !state.client) return;
+  tagData.deviceKeyTried = true;
+  for (const path of AMIIBO_DEVICE_KEY_PATHS) {
+    try {
+      const res = await state.client.readFileData(path);
+      if (res.ok && res.data) {
+        tagData.key = validateAmiiboKey(new Uint8Array(res.data));
+        return;
+      }
+    } catch { /* not there / invalid — try next */ }
+  }
+}
+
+async function renderAmiiboGameData(bytes) {
+  const plain = amiiboPlainInfo(bytes);
+  if (!plain) return null;
+  const rows = [];
+  if (bytes[0x10] !== 0xa5) {
+    return tagNoteRow("Save data", "Blank file (no UID, never written by a console)");
+  }
+  if (plain.uid) rows.push(nfcDetailRow("UID", plain.uid, { mono: true }));
+  rows.push(nfcDetailRow("Writes", String(plain.writeCount)));
+
+  await tryLoadAmiiboKeyFromDevice();
+  if (!tagData.key) {
+    rows.push(tagNoteRow("Owner data", "Needs key_retail.bin", { button: "Load key" }));
+    return rows.join("");
+  }
+  const d = await decodeAmiiboData(bytes, tagData.key);
+  if (d.status === "badkey") {
+    rows.push(tagNoteRow("Owner data", "Key doesn't match or file is damaged", { button: "Other key" }));
+  } else if (d.status === "unavailable") {
+    rows.push(tagNoteRow("Owner data", "Needs a secure (https) connection"));
+  } else if (d.status !== "ok") {
+    rows.push(tagNoteRow("Owner data", "Unreadable"));
+  } else if (!d.registered) {
+    rows.push(tagNoteRow("Owner data", "Not registered on a console yet"));
+  } else {
+    if (d.nickname) rows.push(nfcDetailRow("Nickname", d.nickname));
+    if (d.owner) rows.push(nfcDetailRow("Owner (Mii)", d.owner));
+    if (d.setupDate) rows.push(nfcDetailRow("Registered", formatTagDate(d.setupDate)));
+    if (d.lastWriteDate) rows.push(nfcDetailRow("Last saved", formatTagDate(d.lastWriteDate)));
+    if (d.hasAppData) {
+      rows.push(nfcDetailRow("Game data", d.platform ? `Saved by a ${d.platform} game` : "Present"));
+      rows.push(nfcDetailRow("Title ID", d.titleId, { mono: true }));
+      rows.push(nfcDetailRow("App ID", d.appId, { mono: true }));
+    } else {
+      rows.push(nfcDetailRow("Game data", "None"));
+    }
+  }
+  return rows.join("");
+}
+
+async function showTagGameData(entry, bytes, sky) {
+  tagData.last = { entry, bytes, sky };
+  const render = (html) => {
+    if (state.drawerEntry !== entry) return;
+    el.panelTagData.hidden = !html;
+    el.panelTagDataContent.innerHTML = html || "";
+    el.panelTagDataContent.querySelectorAll(".js-copy-id").forEach(node =>
+      node.addEventListener("click", () => navigator.clipboard?.writeText(node.textContent || "")));
+    el.panelTagDataContent.querySelectorAll(".js-load-key").forEach(btn =>
+      btn.addEventListener("click", () => el.amiiboKeyInput.click()));
+  };
+  try {
+    if (sky) {
+      render(tagNoteRow("Save data", "Decrypting\u2026"));
+      render(renderSkylanderGameData(await decodeSkylanderData(bytes, sky)));
+    } else {
+      render(await renderAmiiboGameData(bytes));
+    }
+  } catch (err) {
+    console.warn("Game data decode failed", err);
+    render(tagNoteRow("Save data", "Could not decode"));
+  }
+}
+
+function hideTagGameData() {
+  tagData.last = null;
+  el.panelTagData.hidden = true;
+  el.panelTagDataContent.innerHTML = "";
+}
+
+el.amiiboKeyInput?.addEventListener("change", async () => {
+  const file = el.amiiboKeyInput.files?.[0];
+  el.amiiboKeyInput.value = "";
+  if (!file) return;
+  try {
+    const bytes = validateAmiiboKey(new Uint8Array(await file.arrayBuffer()));
+    storeAmiiboKey(bytes);
+    tagData.key = bytes;
+    showSuccessToast("Amiibo key loaded", "Stored in this browser only.");
+    const last = tagData.last;
+    if (last && state.drawerEntry === last.entry) showTagGameData(last.entry, last.bytes, last.sky);
+  } catch (err) {
+    showErrorToast("Could not load key", err.message);
+  }
+});
 
 function _gradientTextColor(gradientCss) {
   // Try hex color first
@@ -1786,19 +1961,25 @@ function populateFileDetails(entry) {
   );
   el.panelFileLabel.textContent = isBin ? "NFC Tag" : "Details";
   el.panelNfcTag.hidden = !isBin;
+  hideTagGameData();
   if (!isBin) {
     el.panelNfcTagContent.innerHTML = "";
   } else {
     const metaHead = entry.meta ? entry.meta.nfcTagHead : null;
     const metaTail = entry.meta ? entry.meta.nfcTagTail : null;
+    const filePath = joinChildPath(state.currentPath, entry.name);
     if (metaHead != null) {
       applyNfcTagDisplay(entry, metaHead, metaTail);
+      // Identity comes from the device index; read the file for the save data.
+      state.client?.readFileData(filePath).then(res => {
+        if (res.ok && state.drawerEntry === entry) showTagGameData(entry, res.data, null);
+      }).catch(() => {});
     } else if (state.client) {
       el.panelNfcTagContent.innerHTML = `<div class="details-nfc-row"><span class="details-nfc-label">Figure ID</span><span class="details-nfc-value" style="color:#9ca3af">Loading\u2026</span></div>`;
-      const filePath = joinChildPath(state.currentPath, entry.name);
       state.client.readFileData(filePath).then(res => {
         if (state.drawerEntry !== entry) return;
         const sky = res.ok ? detectSkylander(res.data) : null;
+        if (res.ok) showTagGameData(entry, res.data, sky);
         if (sky) {
           applySkylanderDisplay(entry, sky);
         } else if (res.ok && res.data.length >= 92) {
