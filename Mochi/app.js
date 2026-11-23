@@ -1,6 +1,6 @@
 import { PixlToolsClient, DevMockClient, validateRemotePath, getBaseName, getParentPath, sortEntries, utf8Length, MAX_FILE_NAME_BYTES, NUS_SERVICE, MAX_META_NOTES_BYTES, META_FLAG_HIDE } from './client.js';
 import { detectSkylander, refineSkylanderOnline, skylanderImage, skylanderGradient, formatSkylanderId } from './skylanders.js';
-import { decodeSkylanderData, decodeAmiiboData, amiiboPlainInfo, validateAmiiboKey, loadStoredAmiiboKey, storeAmiiboKey } from './tagdata.js';
+import { decodeSkylanderData, decodeAmiiboData, amiiboPlainInfo, validateAmiiboKey, loadStoredAmiiboKey, storeAmiiboKey, encodeSkylanderData, encodeAmiiboData, SKY_LIMITS, AMIIBO_LIMITS } from './tagdata.js';
 
 // === Constants ===
 
@@ -11,12 +11,12 @@ const PIXL_RELEASES_URL = "https://github.com/solosky/pixl.js/releases";
 
 const FAVICON_PATH = `<path d="M225.5-82.5Q120-125 120-200q0-32 20-57.5t56-45.5l65 58q-24 8-42.5 20.5T200-200q0 26 81 53t199 27q118 0 199-27t81-53q0-12-18.5-24.5T699-245l65-58q36 20 56 45.5t20 57.5q0 75-105.5 117.5T480-40q-149 0-254.5-42.5Zm212-125Q417-215 400-230L148-453q-13-11-20.5-27t-7.5-33v-80q0-17 6.5-33t19.5-27l252-235q17-16 38-24t44-8q23 0 44 8t38 24l252 235q13 11 19.5 27t6.5 33v80q0 17-7.5 33T812-453L560-230q-17 15-37.5 22.5T480-200q-22 0-42.5-7.5Zm-42-357Q410-579 410-600t-14.5-35.5Q381-650 360-650t-35.5 14.5Q310-621 310-600t14.5 35.5Q339-550 360-550t35.5-14.5ZM410-496q43 21 90.5 13.5T584-522q34-29 44.5-73T618-678L410-496Zm105.5-188.5Q530-699 530-720t-14.5-35.5Q501-770 480-770t-35.5 14.5Q430-741 430-720t14.5 35.5Q459-670 480-670t35.5-14.5Z"/>`;
 const VISUAL_STATE_COLORS = {
-  disconnected: { favicon: "#9ca3af", theme: "#9ca3af", brandFrom: "#9ca3af", brandTo: "#cbd5e1" },
-  connecting:   { favicon: "#f59e0b", theme: "#f59e0b", brandFrom: "#f59e0b", brandTo: "#fde68a" },
-  connected:    { favicon: "#10b981", theme: "#059669", brandFrom: "#059669", brandTo: "#34d399" },
-  reconnecting: { favicon: "#fb923c", theme: "#f97316", brandFrom: "#f97316", brandTo: "#fbbf24" },
-  mock:         { favicon: "#7878cc", theme: "#7c3aed", brandFrom: "#7c3aed", brandTo: "#d946ef" },
-  dfu:          { favicon: "#f97316", theme: "#ea580c", brandFrom: "#ea580c", brandTo: "#fb923c" },
+  disconnected: { favicon: "#56a06b", theme: "#050906", brandFrom: "#56a06b", brandTo: "#2e5c3c" },
+  connecting:   { favicon: "#ffb000", theme: "#050906", brandFrom: "#ffb000", brandTo: "#ffd27a" },
+  connected:    { favicon: "#8dffa8", theme: "#050906", brandFrom: "#8dffa8", brandTo: "#d2ffdc" },
+  reconnecting: { favicon: "#ff8c42", theme: "#050906", brandFrom: "#ff8c42", brandTo: "#ffc08a" },
+  mock:         { favicon: "#5fd7ff", theme: "#050906", brandFrom: "#5fd7ff", brandTo: "#b5ecff" },
+  dfu:          { favicon: "#ff8c42", theme: "#050906", brandFrom: "#ff8c42", brandTo: "#ffc08a" },
 };
 
 function resolveVisualState(connState, isMock) {
@@ -106,11 +106,6 @@ function setHiddenAll(hidden, ...elements) {
   for (const e of elements) e.hidden = hidden;
 }
 
-function trackAnalyticsEvent(name, params = {}) {
-  if (typeof window.gtag !== "function") return;
-  window.gtag("event", name, params);
-}
-
 // === DOM References ===
 
 const el = {
@@ -176,6 +171,12 @@ const el = {
   panelTagData: document.getElementById("panelTagData"),
   panelTagDataContent: document.getElementById("panelTagDataContent"),
   amiiboKeyInput: document.getElementById("amiiboKeyInput"),
+  gameDataModal: document.getElementById("gameDataModal"),
+  gameDataTarget: document.getElementById("gameDataTarget"),
+  gameDataFields: document.getElementById("gameDataFields"),
+  gameDataBackup: document.getElementById("gameDataBackup"),
+  gameDataError: document.getElementById("gameDataError"),
+  btnGameDataSave: document.getElementById("btnGameDataSave"),
 
   // Context panel — upload state
   panelUpload: document.getElementById("panelUpload"),
@@ -1163,6 +1164,35 @@ const _nfcTagCache = new Map();
 const AMIIBO_LOCAL_BASE = "amiibo-images/";
 let _amiiboLocalMapPromise = null;
 
+// Local figure images may have been converted to WebP while map.json still
+// lists ".png": try the .webp sibling first, then the original file.
+// Remote URLs (e.g. the online amiibo API) are used as-is.
+function nfcImageCandidates(url) {
+  if (!url) return [];
+  if (!/^[a-z]+:/i.test(url) && /\.png$/i.test(url)) return [url.replace(/\.png$/i, ".webp"), url];
+  return [url];
+}
+
+const _nfcImageResolved = new Map();
+function resolveNfcImage(url) {
+  if (!url) return Promise.resolve(null);
+  if (!_nfcImageResolved.has(url)) {
+    _nfcImageResolved.set(url, (async () => {
+      for (const c of nfcImageCandidates(url)) {
+        const ok = await new Promise(res => {
+          const probe = new Image();
+          probe.onload = () => res(true);
+          probe.onerror = () => res(false);
+          probe.src = encodeURI(c);
+        });
+        if (ok) return c;
+      }
+      return null;
+    })());
+  }
+  return _nfcImageResolved.get(url);
+}
+
 function loadLocalAmiiboMap() {
   if (!_amiiboLocalMapPromise) {
     _amiiboLocalMapPromise = fetch(`${AMIIBO_LOCAL_BASE}map.json`, { cache: "no-cache" })
@@ -1275,7 +1305,7 @@ function wireNfcTagCopyButtons() {
 
 function applyNfcTagDisplay(entry, head, tail) {
   if ((head >>> 0) === 0 && (tail >>> 0) === 0) {
-    el.panelNfcTagContent.innerHTML = `<div class="details-nfc-row"><span class="details-nfc-label">Figure ID</span><span class="details-nfc-value" style="color:#9ca3af">Not an NFC tag file</span></div>`;
+    el.panelNfcTagContent.innerHTML = `<div class="details-nfc-row"><span class="details-nfc-label">Figure ID</span><span class="details-nfc-value is-muted">Not an NFC tag file</span></div>`;
     return;
   }
   const key = `${head >>> 0}:${tail >>> 0}`;
@@ -1298,7 +1328,7 @@ function applyNfcTagDisplay(entry, head, tail) {
 // Skylanders (MIFARE Classic dumps, e.g. chameleon/slots) — resolved offline
 // from the bundled figure list, no network lookup needed.
 function applySkylanderDisplay(entry, sky, refined = false) {
-  // Not (fully) in the bundled list — try the online list, then re-render.
+  // Not (fully) in the built-in list — try the extended local list, then re-render.
   if (!refined && (!sky.known || sky.variantUnknown)) {
     refineSkylanderOnline(sky).then(better => {
       if (better !== sky && state.drawerEntry === entry) applySkylanderDisplay(entry, better, true);
@@ -1328,13 +1358,8 @@ function applySkylanderDisplay(entry, sky, refined = false) {
   _applyNfcHero(entry, heroInfo);
 
   // Optional local picture (tools/skylanders-images) — shown once it's known to load.
-  skylanderImage(sky).then(url => {
-    if (!url || state.drawerEntry !== entry) return;
-    const probe = new Image();
-    probe.onload = () => {
-      if (state.drawerEntry === entry) _applyNfcHero(entry, { ...heroInfo, image: url });
-    };
-    probe.src = encodeURI(url);
+  skylanderImage(sky).then(resolveNfcImage).then(url => {
+    if (url && state.drawerEntry === entry) _applyNfcHero(entry, { ...heroInfo, image: url });
   });
 }
 
@@ -1381,7 +1406,15 @@ function renderSkylanderGameData(d) {
   rows.push(nfcDetailRow("Play time", formatPlaytime(d.playtimeSec)));
   if (d.lastPlaced) rows.push(nfcDetailRow("Last used", formatTagDate(d.lastPlaced, true)));
   if (d.firstSetup) rows.push(nfcDetailRow("Set up", formatTagDate(d.firstSetup, true)));
+  rows.push(d.editable
+    ? gameDataEditRow()
+    : tagNoteRow("Editing", "Unavailable: checksum layout not recognized"));
   return rows.join("");
+}
+
+function gameDataEditRow() {
+  if (!state.client) return "";
+  return `<div class="details-nfc-row tagdata-edit-row"><button class="btn-labeled ghost js-edit-gamedata"><span class="ms-sm">edit</span> Edit game data</button></div>`;
 }
 
 async function tryLoadAmiiboKeyFromDevice() {
@@ -1434,6 +1467,7 @@ async function renderAmiiboGameData(bytes) {
     } else {
       rows.push(nfcDetailRow("Game data", "None"));
     }
+    if (d.editable) rows.push(gameDataEditRow());
   }
   return rows.join("");
 }
@@ -1448,6 +1482,8 @@ async function showTagGameData(entry, bytes, sky) {
       node.addEventListener("click", () => navigator.clipboard?.writeText(node.textContent || "")));
     el.panelTagDataContent.querySelectorAll(".js-load-key").forEach(btn =>
       btn.addEventListener("click", () => el.amiiboKeyInput.click()));
+    el.panelTagDataContent.querySelectorAll(".js-edit-gamedata").forEach(btn =>
+      btn.addEventListener("click", () => openGameDataEditor(entry, bytes, sky)));
   };
   try {
     if (sky) {
@@ -1467,6 +1503,124 @@ function hideTagGameData() {
   el.panelTagData.hidden = true;
   el.panelTagDataContent.innerHTML = "";
 }
+
+// === Game data editor ===
+
+let _gameDataEdit = null;   // { entry, path, bytes, sky, kind: "sky" | "amiibo" }
+let _gameDataSaving = false;
+
+function gameDataField(id, label, value, { type = "text", max, maxLength, hint = "" } = {}) {
+  const attrs = type === "number"
+    ? `type="number" inputmode="numeric" min="0" max="${max}" step="1"`
+    : `type="text" maxlength="${maxLength}" spellcheck="false" autocomplete="off"`;
+  return `<label class="modal-field-label" for="${id}">${escapeHtml(label)}</label>` +
+    `<input class="path-input modal-input" id="${id}" ${attrs} value="${escapeHtml(String(value ?? ""))}" />` +
+    (hint ? `<div class="gamedata-hint">${escapeHtml(hint)}</div>` : "");
+}
+
+async function openGameDataEditor(entry, bytes, sky) {
+  if (!state.client) return;
+  const kind = sky ? "sky" : "amiibo";
+  const d = sky ? await decodeSkylanderData(bytes, sky) : await decodeAmiiboData(bytes, tagData.key);
+  if (d.status !== "ok" || !d.editable) {
+    showErrorToast("Can't edit this file", "Save data is not in an editable state.");
+    return;
+  }
+  const path = joinChildPath(state.currentPath, entry.name);
+  _gameDataEdit = { entry, path, bytes, sky, kind, before: d };
+  el.gameDataTarget.textContent = path;
+  el.gameDataFields.innerHTML = kind === "sky"
+    ? gameDataField("gdNickname", "Nickname", d.nickname, { maxLength: SKY_LIMITS.nickname }) +
+      gameDataField("gdGold", "Gold", d.gold, { type: "number", max: SKY_LIMITS.gold, hint: `0 – ${SKY_LIMITS.gold.toLocaleString()}` }) +
+      gameDataField("gdXp", "XP", d.xp, { type: "number", max: SKY_LIMITS.xp, hint: `0 – ${SKY_LIMITS.xp.toLocaleString()} (Spyro's Adventure part)` }) +
+      (d.layout === "classic"
+        ? gameDataField("gdHeroLevel", "Hero level", d.heroLevel, { type: "number", max: SKY_LIMITS.heroLevel, hint: `0 – ${SKY_LIMITS.heroLevel}` })
+        : "")
+    : gameDataField("gdNickname", "Nickname", d.nickname, { maxLength: AMIIBO_LIMITS.nickname, hint: `Up to ${AMIIBO_LIMITS.nickname} characters` });
+  el.gameDataError.hidden = true;
+  el.gameDataError.textContent = "";
+  el.btnGameDataSave.disabled = false;
+  openModal(el.gameDataModal);
+  requestAnimationFrame(() => document.getElementById("gdNickname")?.focus());
+}
+
+function readGameDataChanges() {
+  const val = id => document.getElementById(id)?.value ?? "";
+  const num = (id, label) => {
+    const s = val(id).trim();
+    if (!/^\d+$/.test(s)) throw new Error(`${label} must be a whole number`);
+    return Number(s);
+  };
+  const { kind, before } = _gameDataEdit;
+  const changes = {};
+  const nick = val("gdNickname").trim();
+  if (nick !== before.nickname) changes.nickname = nick;
+  if (kind === "sky") {
+    const gold = num("gdGold", "Gold"), xp = num("gdXp", "XP");
+    if (gold !== before.gold) changes.gold = gold;
+    if (xp !== before.xp) changes.xp = xp;
+    if (document.getElementById("gdHeroLevel")) {
+      const hero = num("gdHeroLevel", "Hero level");
+      if (hero !== before.heroLevel) changes.heroLevel = hero;
+    }
+  }
+  return changes;
+}
+
+function backupName(name) {
+  const dot = name.lastIndexOf(".");
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
+  return dot > 0 ? `${name.slice(0, dot)}.backup-${stamp}${name.slice(dot)}` : `${name}.backup-${stamp}`;
+}
+
+el.gameDataModal.addEventListener("modal:close", () => { if (!_gameDataSaving) _gameDataEdit = null; });
+
+el.btnGameDataSave.addEventListener("click", async () => {
+  const edit = _gameDataEdit;
+  if (!edit || !state.client || _gameDataSaving) return;
+  const fail = (msg) => {
+    el.gameDataError.textContent = msg;
+    el.gameDataError.hidden = false;
+  };
+  let changes;
+  try { changes = readGameDataChanges(); } catch (err) { fail(err.message); return; }
+  if (Object.keys(changes).length === 0) { closeModal(el.gameDataModal); return; }
+
+  _gameDataSaving = true;
+  el.btnGameDataSave.disabled = true;
+  try {
+    // Encode + verify fully in memory before touching the device.
+    const out = edit.kind === "sky"
+      ? await encodeSkylanderData(edit.bytes, edit.sky, changes)
+      : await encodeAmiiboData(edit.bytes, tagData.key, changes);
+    if (out.length !== edit.bytes.length) throw new Error("Size changed unexpectedly — nothing was saved");
+
+    if (el.gameDataBackup.checked) triggerDownload(edit.bytes, backupName(edit.entry.name));
+
+    log(`Writing game data: ${edit.path} (${Object.keys(changes).join(", ")})`);
+    await state.client.uploadFile(edit.path, new Blob([out]), () => {});
+    // Keep notes / hidden flag / amiibo ID in case the write reset the file's metadata.
+    if (edit.entry.meta) {
+      const res = await state.client.updateMeta(edit.path, edit.entry.meta).catch(err => ({ ok: false, error: err.message }));
+      if (!res.ok) log(`Meta re-apply failed: ${res.error}`, "err");
+    }
+    log(`Game data saved: ${edit.path}`, "ok");
+    showSuccessToast("Game data saved", edit.entry.name);
+    _gameDataSaving = false;
+    closeModal(el.gameDataModal);
+    if (state.drawerEntry === edit.entry) showTagGameData(edit.entry, out, edit.sky);
+  } catch (err) {
+    log(`Game data save failed: ${err.message}`, "err");
+    fail(err.message);
+  } finally {
+    _gameDataSaving = false;
+    el.btnGameDataSave.disabled = false;
+  }
+});
+
+el.gameDataFields.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); el.btnGameDataSave.click(); }
+});
 
 el.amiiboKeyInput?.addEventListener("change", async () => {
   const file = el.amiiboKeyInput.files?.[0];
@@ -1515,7 +1669,13 @@ function _applyNfcHero(entry, info, head, tail) {
     const wrap = document.createElement("div");
     wrap.className = "details-hero-img-wrap";
     const img = document.createElement("img");
-    img.src = encodeURI(info.image);
+    const candidates = nfcImageCandidates(info.image);
+    let shownImage = candidates[0];
+    img.onerror = () => {
+      const next = candidates[candidates.indexOf(shownImage) + 1];
+      if (next) { shownImage = next; img.src = encodeURI(next); }
+    };
+    img.src = encodeURI(shownImage);
     img.alt = info.name || entry.name;
     img.loading = "lazy";
     const zoomIcon = document.createElement("span");
@@ -1524,7 +1684,7 @@ function _applyNfcHero(entry, info, head, tail) {
     wrap.appendChild(zoomIcon);
     el.detailsHeroImgArea.appendChild(wrap);
     wrap.addEventListener("click", () => {
-      openLightbox(info.image, info.name || entry.name, info, head, tail, entry);
+      openLightbox(encodeURI(shownImage), info.name || entry.name, info, head, tail, entry);
     });
   }
 
@@ -1975,7 +2135,7 @@ function populateFileDetails(entry) {
         if (res.ok && state.drawerEntry === entry) showTagGameData(entry, res.data, null);
       }).catch(() => {});
     } else if (state.client) {
-      el.panelNfcTagContent.innerHTML = `<div class="details-nfc-row"><span class="details-nfc-label">Figure ID</span><span class="details-nfc-value" style="color:#9ca3af">Loading\u2026</span></div>`;
+      el.panelNfcTagContent.innerHTML = `<div class="details-nfc-row"><span class="details-nfc-label">Figure ID</span><span class="details-nfc-value is-muted">Loading\u2026</span></div>`;
       state.client.readFileData(filePath).then(res => {
         if (state.drawerEntry !== entry) return;
         const sky = res.ok ? detectSkylander(res.data) : null;
@@ -1988,13 +2148,13 @@ function populateFileDetails(entry) {
           const tail = dv.getUint32(88, false);
           applyNfcTagDisplay(entry, head, tail);
         } else {
-          el.panelNfcTagContent.innerHTML = `<div class="details-nfc-row"><span class="details-nfc-label">Figure ID</span><span class="details-nfc-value" style="color:#9ca3af">Not a valid NFC file</span></div>`;
+          el.panelNfcTagContent.innerHTML = `<div class="details-nfc-row"><span class="details-nfc-label">Figure ID</span><span class="details-nfc-value is-muted">Not a valid NFC file</span></div>`;
         }
       }).catch(() => {
-        if (state.drawerEntry === entry) el.panelNfcTagContent.innerHTML = `<div class="details-nfc-row"><span class="details-nfc-label">Error</span><span class="details-nfc-value" style="color:#e11d48">Failed to read file</span></div>`;
+        if (state.drawerEntry === entry) el.panelNfcTagContent.innerHTML = `<div class="details-nfc-row"><span class="details-nfc-label">Error</span><span class="details-nfc-value is-error">Failed to read file</span></div>`;
       });
     } else {
-      el.panelNfcTagContent.innerHTML = `<div class="details-nfc-row"><span class="details-nfc-label">Figure ID</span><span class="details-nfc-value" style="color:#9ca3af">Not connected</span></div>`;
+      el.panelNfcTagContent.innerHTML = `<div class="details-nfc-row"><span class="details-nfc-label">Figure ID</span><span class="details-nfc-value is-muted">Not connected</span></div>`;
     }
   }
 }
@@ -3994,7 +4154,6 @@ function resetDfuUi() {
 // ── Transfer ──────────────────────────────────────────────────────────────────
 
 async function runDfuTransfer() {
-  const shouldTrackDfuAnalytics = !dfuIsDev();
   dfuState.cancelFlag = false;
   dfuState.skippedStages = new Set();
   dfuShowProgressView();
@@ -4205,13 +4364,6 @@ async function runDfuTransfer() {
 
     log("[DFU] Firmware updated successfully.", "ok");
     dfuState.phase = "success";
-    if (shouldTrackDfuAnalytics) {
-      trackAnalyticsEvent("Flash_OK", {
-        firmware_type: dfuState.firmwareType,
-        source_type: src.type,
-        variant: dfuState.chosenVariant || dfuState.variant || "unknown",
-      });
-    }
     dfuShowSuccessView();
     updateControls();
 
@@ -4238,14 +4390,6 @@ async function runDfuTransfer() {
     } else {
       log(`[DFU] Update failed: ${err.message}`, "err");
       dfuState.phase = "failed";
-      if (shouldTrackDfuAnalytics) {
-        trackAnalyticsEvent("Flash_error", {
-          firmware_type: dfuState.firmwareType,
-          source_type: dfuState.source?.type || "unknown",
-          variant: dfuState.chosenVariant || dfuState.variant || "unknown",
-          error_type: "transfer_failed",
-        });
-      }
       const guidance = dfuState.enterDfuDone
         ? " Your device may still be in update mode. Tap Retry to try again."
         : " Tap Retry to start over.";

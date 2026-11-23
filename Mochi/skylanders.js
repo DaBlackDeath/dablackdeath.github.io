@@ -68,11 +68,14 @@ export function detectSkylander(bytes) {
   };
 }
 
-// --- Online fallback -------------------------------------------------------
-// The community list at github.com/Texthead1/Skylander-IDs covers every game
-// (incl. Imaginators creation crystals, test/unreleased figures). It has no
-// license, so it is not bundled — it is fetched on demand, like amiiboapi.
-const ONLINE_LIST_URL = "https://raw.githubusercontent.com/Texthead1/Skylander-IDs/HEAD/README.md";
+// --- Extended list (bundled) -----------------------------------------------
+// The community list from github.com/Texthead1/Skylander-IDs covers every game
+// (incl. Imaginators creation crystals, test/unreleased figures). The repo has
+// no license file; bundled locally with the author's permission (Nov 2026).
+// Source: README.md @ 04bf6b0f64b5ac79efbc3a978a99b1fb00866c54 (2026-10-23).
+// To update: download that README.md again into vendor/skylander-ids.md.
+// "online" naming below is historical: it marks entries from this list.
+const ONLINE_LIST_URL = new URL("./vendor/skylander-ids.md", import.meta.url).href;
 let _onlinePromise = null;
 
 function parseOnlineList(md) {
@@ -103,8 +106,8 @@ function loadOnlineList() {
 }
 
 /**
- * Improve a detection result using the online list. Resolves to an updated
- * copy, or to the original when nothing better is found / offline.
+ * Improve a detection result using the extended list. Resolves to an updated
+ * copy, or to the original when nothing better is found / the file is missing.
  */
 export async function refineSkylanderOnline(sky) {
   if (sky.known && !sky.variantUnknown) return sky;

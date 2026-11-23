@@ -1,39 +1,15 @@
 <!doctype html>
 <html lang="en">
     <head>
-        <!-- Google tag (gtag.js) -->
-        <script
-            async
-            src="https://www.googletagmanager.com/gtag/js?id=G-20FR8YDBP3"
-        ></script>
-        <script>
-            window.dataLayer = window.dataLayer || [];
-            function gtag() {
-                dataLayer.push(arguments);
-            }
-            gtag("js", new Date());
-
-            gtag("config", "G-20FR8YDBP3");
-        </script>
-
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <meta name="theme-color" content="#9ca3af" />
-        <meta name="build-commit" content="dev" />
+        <meta name="theme-color" content="#050906" />
+        <meta name="build-commit" content="BLKDTH" />
         <meta name="build-branch" content="" />
         <title>Mochi</title>
         <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-        <link
-            href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&family=IBM+Plex+Sans:wght@400;700&display=swap"
-            rel="stylesheet"
-        />
-        <link
-            rel="stylesheet"
-            href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20,400,1,0"
-        />
-        <link rel="stylesheet" id="themeStylesheet" href="./styles_dark.css" />
+        <link rel="preload" href="./fonts/material-symbols-sharp.woff2" as="font" type="font/woff2" crossorigin />
+        <link rel="stylesheet" href="./mochi.css" />
         <script>
             // Pick the theme before first paint (saved choice, else system setting).
             (function () {
@@ -42,12 +18,8 @@
                 if (t !== "light" && t !== "dark") {
                     t = window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
                 }
-                document.getElementById("themeStylesheet").href = "./styles_" + t + ".css";
                 document.documentElement.dataset.theme = t;
             })();
-        </script>
-        <script type="module">
-            import "https://esm.sh/@material/web/progress/circular-progress.js";
         </script>
         <style>
             @keyframes ui-reveal {
@@ -192,9 +164,11 @@
                             <span class="ms">bluetooth_disabled</span>
                         </div>
                         <div id="mainOverlaySpinner" hidden>
-                            <md-circular-progress
-                                indeterminate
-                            ></md-circular-progress>
+                            <span
+                                class="term-loader"
+                                role="progressbar"
+                                aria-label="Connecting"
+                            ></span>
                         </div>
                         <span class="title" id="mainOverlayTitle"
                             >No device connected</span
@@ -907,6 +881,50 @@
             </div>
         </div>
 
+        <!-- Game data editor (Skylanders / amiibo save data) -->
+        <div id="gameDataModal" class="modal-overlay">
+            <div class="modal-box">
+                <div class="modal-header">
+                    <span class="modal-header-title">Edit game data</span>
+                    <button
+                        class="modal-close"
+                        data-modal-close
+                        aria-label="Close"
+                    >
+                        <span class="ms">close</span>
+                    </button>
+                </div>
+                <div class="modal-body">
+                    <div class="modal-body-title meta-target" id="gameDataTarget"></div>
+                    <div class="gamedata-fields" id="gameDataFields"></div>
+                    <div class="modal-choice-list">
+                        <label class="modal-choice-option">
+                            <input type="checkbox" id="gameDataBackup" checked />
+                            Download a backup of the original file first
+                        </label>
+                    </div>
+                    <div class="modal-helper-text">
+                        The file on the device is overwritten. Checksums and
+                        signatures are recalculated and verified before saving.
+                    </div>
+                    <div
+                        class="field-error"
+                        id="gameDataError"
+                        hidden
+                        aria-live="polite"
+                    ></div>
+                    <div class="modal-actions">
+                        <button class="btn-labeled ghost" data-modal-close>
+                            Cancel
+                        </button>
+                        <button class="btn-labeled primary" id="btnGameDataSave">
+                            <span class="ms-sm">save</span> Save to device
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- Upload warning modal -->
         <div id="uploadWarnModal" class="modal-overlay">
             <div class="modal-box">
@@ -1397,20 +1415,18 @@
         ></div>
 
         <script>
-            // Theme switcher (top right): toggles styles_dark.css <-> styles_light.css
+            // Theme switcher (top right): phosphor CRT <-> thermal paper (data-theme in mochi.css)
             (function () {
                 var btn = document.getElementById("btnTheme");
                 var icon = document.getElementById("btnThemeIcon");
-                var link = document.getElementById("themeStylesheet");
                 function sync() {
                     var dark = document.documentElement.dataset.theme !== "light";
                     icon.textContent = dark ? "light_mode" : "dark_mode";
-                    btn.title = dark ? "Switch to light theme" : "Switch to dark theme";
+                    btn.title = dark ? "Switch to paper theme" : "Switch to phosphor theme";
                     btn.setAttribute("aria-label", btn.title);
                 }
                 btn.addEventListener("click", function () {
                     var next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-                    link.href = "./styles_" + next + ".css";
                     document.documentElement.dataset.theme = next;
                     try { localStorage.setItem("mochi.theme", next); } catch (e) {}
                     sync();
@@ -1419,7 +1435,7 @@
             })();
         </script>
         <script src="./vendor/secure-dfu.js"></script>
-        <script src="https://cdn.jsdelivr.net/npm/jszip@3/dist/jszip.min.js"></script>
+        <script src="./vendor/jszip.min.js"></script>
         <script type="module" src="./app.js"></script>
     </body>
 </html>
